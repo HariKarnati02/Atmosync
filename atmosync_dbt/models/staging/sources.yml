@@ -1,0 +1,10 @@
+
+version: 2
+
+sources:
+  - name: avocado_raw
+    database: ATMOSYNC_DB
+    schema: ATMOSYNC_DB_RAW
+    tables:
+      - name: avocado_sensor_data
+        identifier: AVOCADO_SENSOR_DATA

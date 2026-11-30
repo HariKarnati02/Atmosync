@@ -1,0 +1,46 @@
+
+version: 2
+
+models:
+  - name: stg_avocado_iot
+    description: "Cleaned avocado IoT sensor data"
+
+    columns:
+      - name: CONTAINER_ID
+        tests:
+          - not_null
+
+      - name: COMMODITY
+        tests:
+          - not_null
+
+      - name: TEMPERATURE
+        tests:
+          - not_null
+
+      - name: HUMIDITY
+        tests:
+          - not_null
+
+      - name: VIBRATION
+        tests:
+          - not_null
+
+      - name: RECORDED_AT
+        tests:
+          - not_null
+  - name: int_avocado_analytics
+    description: "Combined IoT sensor and avocado pricing data"
+
+    columns:
+      - name: CONTAINER_ID
+        tests:
+          - not_null
+
+      - name: TEMPERATURE
+        tests:
+          - not_null
+
+      - name: PRICE_PER_KG
+        tests:
+          - not_null

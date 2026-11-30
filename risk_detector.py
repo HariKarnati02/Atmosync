@@ -1,22 +1,29 @@
 
 import json
 import os
+from datetime import datetime
+
 from kafka import KafkaConsumer
 import snowflake.connector
 
-# Safe JSON function
+# =====================================
+# 1. SAFE JSON FUNCTION
+# =====================================
+
 def safe_json(data):
-    if not data:
-        return None
 
     try:
         return json.loads(data.decode("utf-8"))
+
     except (json.JSONDecodeError, UnicodeDecodeError):
-        print("Invalid message skipped:", data)
+        print("Invalid Kafka message:", data)
         return None
 
 
-# 1. Snowflake Connection
+# =====================================
+# 2. SNOWFLAKE CONNECTION
+# =====================================
+
 password = os.getenv("SNOWFLAKE_PASSWORD")
 
 if not password:
@@ -36,38 +43,114 @@ cur = conn.cursor()
 print("Snowflake Connected Successfully!")
 
 
-# 2. Kafka Consumer
+# =====================================
+# 3. KAFKA CONSUMER
+# =====================================
+
 consumer = KafkaConsumer(
     "atmosync-sensors",
     bootstrap_servers="localhost:9092",
     auto_offset_reset="latest",
     value_deserializer=safe_json,
-    group_id="atmosync-risk-detector"
+    group_id="atmosync-risk-detector",
+    enable_auto_commit=False
 )
 
-print("AtmoSync Risk Detector Started")
+print("AtmoSync Risk Detector Started!")
+print("Waiting for Sensor Data...")
 
+
+# =====================================
+# 4. SNOWFLAKE INSERT QUERY
+# =====================================
+
+insert_query = """
+INSERT INTO ATMOSYNC_DB.ATMOSYNC_DB_RAW.AVOCADO_SENSOR_DATA
+(
+    CONTAINER_ID,
+    COMMODITY,
+    TEMPERATURE,
+    HUMIDITY,
+    VIBRATION,
+    STATUS,
+    RECORDED_AT,
+    ORIGIN,
+    DESTINATION,
+    TRANSPORT_STATUS
+)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+
+# =====================================
+# 5. RECEIVE SENSOR DATA
+# =====================================
 
 try:
 
-    # 3. Receive Sensor Data
     for message in consumer:
 
         data = message.value
 
-        # Skip empty or invalid messages
-        if data is None:
+        # Skip invalid JSON
+        if not isinstance(data, dict):
+            print("Invalid message skipped!")
+            consumer.commit()
             continue
+
+        # =================================
+        # 6. EXTRACT SENSOR VALUES
+        # =================================
+
+        required_fields = [
+            "container_id",
+            "temperature",
+            "humidity",
+            "vibration",
+            "origin",
+            "destination",
+            "transport_status"
+        ]
+
+        missing_fields = [
+            field for field in required_fields
+            if data.get(field) is None
+        ]
+
+        if missing_fields:
+            print("Missing fields:", missing_fields)
+            raise ValueError("Incomplete sensor message")
+
+        container_id = data["container_id"]
+
+        commodity = data.get("commodity", "Avocado")
 
         temp = float(data["temperature"])
         humidity = float(data["humidity"])
         vibration = float(data["vibration"])
 
-        container_id = data["container_id"]
-        commodity = data.get("commodity", "Avocado")
+        origin = data["origin"]
+        destination = data["destination"]
 
+        transport_status = data["transport_status"]
 
-        # 4. Risk Detection
+        # =================================
+        # 7. CONVERT TIMESTAMP
+        # =================================
+
+        recorded_at = data.get("recorded_at")
+
+        if recorded_at:
+            recorded_at = datetime.fromisoformat(
+                recorded_at.replace("Z", "+00:00")
+            ).replace(tzinfo=None)
+        else:
+            recorded_at = datetime.now()
+
+        # =================================
+        # 8. RISK DETECTION
+        # =================================
+
         reasons = []
 
         if temp < 4 or temp > 7:
@@ -84,47 +167,98 @@ try:
         else:
             status = "SAFE"
 
+        # =================================
+        # 9. DISPLAY SENSOR RESULTS
+        # =================================
 
-        # 5. Display Results
-        print("---------------------------")
+        print("\n================================")
+        print("ATMOSYNC SENSOR MONITORING")
+        print("================================")
+
         print("Container:", container_id)
         print("Commodity:", commodity)
+
         print("Temperature:", temp)
         print("Humidity:", humidity)
         print("Vibration:", vibration)
-        print("Status:", status)
+
+        print("Sensor Status:", status)
+
+        print("Recorded At:", recorded_at)
+
+        print("Origin:", origin)
+        print("Destination:", destination)
+
+        print("Transport Status:", transport_status)
 
         if reasons:
-            print("Risk Reason:", ", ".join(reasons))
+            print("Risk Reasons:", ", ".join(reasons))
+        else:
+            print("No Sensor Risks Detected")
 
+        # =================================
+        # 10. PREPARE SNOWFLAKE VALUES
+        # =================================
 
-        # 6. Insert Data into Snowflake
-        cur.execute("""
-            INSERT INTO ATMOSYNC_DB.ATMOSYNC_DB_RAW.AVOCADO_SENSOR_DATA
-            (CONTAINER_ID, COMMODITY, TEMPERATURE,
-             HUMIDITY, VIBRATION, STATUS)
-            VALUES (%s, %s, %s, %s, %s, %s)
-        """, (
+        sensor_values = (
             container_id,
             commodity,
             temp,
             humidity,
             vibration,
-            status
-        ))
+            status,
+            recorded_at,
+            origin,
+            destination,
+            transport_status
+        )
 
-        conn.commit()
+        # =================================
+        # 11. INSERT INTO SNOWFLAKE
+        # =================================
 
-        print("Snowflake: Record inserted successfully!")
+        try:
+
+            cur.execute(insert_query, sensor_values)
+
+            conn.commit()
+
+            # Commit Kafka offset only after
+            # successful Snowflake insertion
+
+            consumer.commit()
+
+            print("\nSnowflake: Record Inserted Successfully!")
+
+        except Exception as e:
+
+            conn.rollback()
+
+            print("Snowflake Insert Error:", e)
+
+            # Stop processing so failed message
+            # can be retried after restart
+
+            raise
+
+        print("================================\n")
 
 
 except KeyboardInterrupt:
-    print("AtmoSync Risk Detector Stopped")
+
+    print("\nAtmoSync Risk Detector Stopped!")
+
+
+except Exception as e:
+
+    print("\nAtmoSync Error:", e)
 
 
 finally:
+
     consumer.close()
     cur.close()
     conn.close()
 
-    print("Connections Closed")
+    print("\nKafka Consumer Closed!")
+    print("Snowflake Connection Closed!")
